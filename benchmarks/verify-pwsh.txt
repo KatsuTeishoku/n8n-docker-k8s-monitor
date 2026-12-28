@@ -1,0 +1,10 @@
+[verify.ps1] Running PowerShell 7 cross-platform verification...
+  [PASS] Control UI /health returns HTTP 200
+  [PASS] Grafana /api/health returns HTTP 200
+  [PASS] n8n /healthz returns HTTP 200
+  [PASS] K8s CoreV1 API enforces Bearer auth (401 without, 200 with)
+  [PASS] HMAC Alert Sink rejects invalid signature (401)
+  [PASS] Workflow 01 polls 6 workloads (3 Docker + 3 K8s)
+  [PASS] Workflow 02 enforces X-DKMon-Token (401 bad, 200 valid)
+  [PASS] Workflow 03 watchdog reports overall_status=ok
+[verify.ps1] Result: 8 passed, 0 failed

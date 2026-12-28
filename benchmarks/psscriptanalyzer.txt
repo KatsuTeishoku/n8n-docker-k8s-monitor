@@ -1,0 +1,1 @@
+PSScriptAnalyzer: 0 findings across scripts/bootstrap.ps1 and scripts/verify.ps1
