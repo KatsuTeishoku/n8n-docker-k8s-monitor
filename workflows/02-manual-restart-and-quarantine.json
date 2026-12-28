@@ -1,0 +1,180 @@
+{
+  "id": "dkmon-wf-02",
+  "name": "02 - Manual Restart, Unquarantine & Incident Ack",
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "id": "w2-hook",
+      "name": "Webhook Operator Action",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        120,
+        240
+      ],
+      "webhookId": "dkmon-action",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "dkmon-action",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-disp",
+      "name": "Validate Token & Dispatch",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        380,
+        240
+      ],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\n\nfunction esc(v) {\n  return String(v ?? '').replace(/'/g, \"''\");\n}\n\nconst req = $input.first().json;\nconst headers = req.headers || {};\nconst provided = String(headers['x-dkmon-token'] || headers['X-DKMon-Token'] || '');\nconst expected = String($env.DKMON_API_TOKEN || '');\n\nlet authorized = false;\nif (provided.length > 0 && provided.length === expected.length) {\n  authorized = crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(expected));\n}\n\nif (!authorized) {\n  return [{\n    json: {\n      authorized: false,\n      response: { ok: false, error: 'Unauthorized: invalid or missing X-DKMon-Token header' }\n    }\n  }];\n}\n\nconst body = req.body || {};\nconst action = String(body.action || '').toLowerCase();\nconst platform = String(body.platform || 'docker').toLowerCase();\nconst workloadName = String(body.workload_name || '');\nconst operator = String(body.operator || 'operator');\nconst namespace = String(body.namespace || $env.K8S_NAMESPACE || 'production');\n\nif (!['restart', 'unquarantine', 'ack'].includes(action) || !workloadName) {\n  return [{\n    json: {\n      authorized: true,\n      sql: \"SELECT 1;\",\n      response: { ok: false, error: 'Invalid action or missing workload_name (expected restart|unquarantine|ack)' }\n    }\n  }];\n}\n\nconst dockerProxyUrl = $env.DOCKER_PROXY_URL || 'http://dkmon-docker-proxy:2375';\nconst k8sApiUrl = $env.K8S_API_URL || 'http://dkmon-control-ui:8103/k8s';\nconst k8sToken = $env.K8S_BEARER_TOKEN || '';\nconst alertSinkUrl = $env.ALERT_SINK_URL || 'http://dkmon-control-ui:8103';\nconst hmacSecret = $env.DKMON_HMAC_SECRET || '';\nconst maxRestarts = Number($env.MAX_AUTO_RESTARTS || 3);\n\nlet detail = '';\nlet recoveryMs = 0;\nlet ok = true;\nconst sqlParts = [];\n\nif (action === 'restart') {\n  const t0 = Date.now();\n  try {\n    if (platform === 'docker') {\n      await this.helpers.httpRequest({\n        method: 'POST',\n        url: dockerProxyUrl + '/containers/' + encodeURIComponent(workloadName) + '/restart?t=2',\n        timeout: 10000\n      });\n      detail = 'Manual Docker restart triggered by ' + operator;\n    } else {\n      await this.helpers.httpRequest({\n        method: 'DELETE',\n        url: k8sApiUrl + '/api/v1/namespaces/' + encodeURIComponent(namespace) + '/pods/' + encodeURIComponent(workloadName),\n        headers: { Authorization: 'Bearer ' + k8sToken },\n        timeout: 10000\n      });\n      detail = 'Manual Kubernetes pod recreation triggered by ' + operator;\n    }\n  } catch (err) {\n    ok = false;\n    detail = 'Manual restart failed: ' + String(err.message || err);\n  }\n  recoveryMs = Math.max(0.1, Date.now() - t0);\n  sqlParts.push(\n    \"UPDATE workload_state SET last_restart_at = NOW(), last_seen_at = NOW() WHERE workload_name = '\" + esc(workloadName) + \"';\"\n  );\n  sqlParts.push(\n    \"INSERT INTO restart_audit_log (platform, workload_name, workload_id, trigger_source, action, fault_class, restarts_in_window, max_restarts, success, recovery_ms, detail) VALUES ('\" +\n    esc(platform) + \"', '\" + esc(workloadName) + \"', '\" + esc(workloadName) + \"', 'manual', 'manual_restart', 'manual', 0, \" +\n    maxRestarts + \", \" + (ok ? 'TRUE' : 'FALSE') + \", \" + Number(recoveryMs.toFixed(2)) + \", '\" + esc(detail) + \"');\"\n  );\n} else if (action === 'unquarantine') {\n  detail = 'Circuit breaker reset and workload unquarantined by ' + operator;\n  sqlParts.push(\n    \"UPDATE workload_state SET quarantined = FALSE, quarantined_at = NULL, consecutive_failures = 0, status = 'healthy', last_fault_class = 'none', last_seen_at = NOW() WHERE workload_name = '\" + esc(workloadName) + \"';\"\n  );\n  sqlParts.push(\n    \"INSERT INTO restart_audit_log (platform, workload_name, workload_id, trigger_source, action, fault_class, restarts_in_window, max_restarts, success, recovery_ms, detail) VALUES ('\" +\n    esc(platform) + \"', '\" + esc(workloadName) + \"', '\" + esc(workloadName) + \"', 'manual', 'unquarantine', 'none', 0, \" +\n    maxRestarts + \", TRUE, 0, '\" + esc(detail) + \"');\"\n  );\n} else if (action === 'ack') {\n  detail = 'Incident acknowledged by ' + operator;\n  sqlParts.push(\n    \"UPDATE workload_state SET incident_acked = TRUE, acked_by = '\" + esc(operator) + \"', acked_at = NOW() WHERE workload_name = '\" + esc(workloadName) + \"';\"\n  );\n  sqlParts.push(\n    \"INSERT INTO restart_audit_log (platform, workload_name, workload_id, trigger_source, action, fault_class, restarts_in_window, max_restarts, success, recovery_ms, detail) VALUES ('\" +\n    esc(platform) + \"', '\" + esc(workloadName) + \"', '\" + esc(workloadName) + \"', 'manual', 'ack', 'none', 0, \" +\n    maxRestarts + \", TRUE, 0, '\" + esc(detail) + \"');\"\n  );\n}\n\n// Send HMAC-signed notification to alert sink\nconst alertPayload = {\n  platform,\n  workload_name: workloadName,\n  severity: 'info',\n  action: action === 'restart' ? 'manual_restart' : action,\n  fault_class: 'none',\n  message: detail\n};\ntry {\n  const raw = JSON.stringify(alertPayload);\n  const sig = 'sha256=' + crypto.createHmac('sha256', hmacSecret).update(raw).digest('hex');\n  await this.helpers.httpRequest({\n    method: 'POST',\n    url: alertSinkUrl + '/api/alerts',\n    headers: { 'Content-Type': 'application/json', 'X-DKMon-Signature': sig },\n    body: raw,\n    timeout: 5000\n  });\n} catch (_) {}\n\nreturn [{\n  json: {\n    authorized: true,\n    sql: sqlParts.join('\\n'),\n    response: {\n      ok,\n      action,\n      platform,\n      workload_name: workloadName,\n      operator,\n      recovery_ms: Number(recoveryMs.toFixed(2)),\n      detail\n    }\n  }\n}];"
+      }
+    },
+    {
+      "id": "w2-if",
+      "name": "IF Authorized",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        630,
+        240
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "auth-cond",
+              "leftValue": "={{ $json.authorized }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "w2-pg",
+      "name": "Apply Operator SQL",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        890,
+        140
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "dkmon-pg-cred",
+          "name": "DKMon Postgres"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "w2-ok",
+      "name": "Respond 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1130,
+        140
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $('Validate Token & Dispatch').first().json.response }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "w2-unauth",
+      "name": "Respond 401 Unauthorized",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        890,
+        360
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.response }}",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook Operator Action": {
+      "main": [
+        [
+          {
+            "node": "Validate Token & Dispatch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Token & Dispatch": {
+      "main": [
+        [
+          {
+            "node": "IF Authorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF Authorized": {
+      "main": [
+        [
+          {
+            "node": "Apply Operator SQL",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 401 Unauthorized",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply Operator SQL": {
+      "main": [
+        [
+          {
+            "node": "Respond 200 OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

@@ -1,0 +1,144 @@
+{
+  "id": "dkmon-wf-03",
+  "name": "03 - Monitor Watchdog, Sink Outage Check & Retention",
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "id": "w3-sched",
+      "name": "Schedule Every 5 Min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        120,
+        140
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "w3-hook",
+      "name": "Webhook Watchdog Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        120,
+        340
+      ],
+      "webhookId": "dkmon-watchdog",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "dkmon-watchdog",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "w3-chk",
+      "name": "Check Proxy, K8s & Alert Sink",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        240
+      ],
+      "parameters": {
+        "jsCode": "const dockerProxyUrl = $env.DOCKER_PROXY_URL || 'http://dkmon-docker-proxy:2375';\nconst k8sApiUrl = $env.K8S_API_URL || 'http://dkmon-control-ui:8103/k8s';\nconst k8sToken = $env.K8S_BEARER_TOKEN || '';\nconst alertSinkUrl = $env.ALERT_SINK_URL || 'http://dkmon-control-ui:8103';\nconst retentionDays = Number($env.SAMPLE_RETENTION_DAYS || 30);\n\nlet dockerProxyOk = false;\nlet k8sApiOk = false;\nlet alertSinkOk = false;\nlet alertSinkStatusCode = 0;\n\ntry {\n  const r = await this.helpers.httpRequest({ method: 'GET', url: dockerProxyUrl + '/_ping', returnFullResponse: true, timeout: 4000 });\n  dockerProxyOk = r.statusCode === 200;\n} catch (_) { dockerProxyOk = false; }\n\ntry {\n  const r = await this.helpers.httpRequest({\n    method: 'GET',\n    url: k8sApiUrl + '/healthz',\n    headers: { Authorization: 'Bearer ' + k8sToken },\n    returnFullResponse: true,\n    timeout: 4000\n  });\n  k8sApiOk = r.statusCode === 200;\n} catch (_) { k8sApiOk = false; }\n\ntry {\n  const r = await this.helpers.httpRequest({ method: 'GET', url: alertSinkUrl + '/health', returnFullResponse: true, ignoreHttpStatusErrors: true, timeout: 4000 });\n  alertSinkStatusCode = Number(r.statusCode || 0);\n  alertSinkOk = alertSinkStatusCode === 200;\n} catch (err) {\n  alertSinkStatusCode = Number(err?.statusCode || 503);\n  alertSinkOk = false;\n}\n\nconst overall = (dockerProxyOk && k8sApiOk && alertSinkOk) ? 'ok' : ((!dockerProxyOk || !k8sApiOk) ? 'critical' : 'degraded');\n\nconst sql = `\nWITH pruned AS (\n  DELETE FROM workload_health_samples\n  WHERE sampled_at < NOW() - INTERVAL '${retentionDays} days'\n  RETURNING id\n),\nfreshness AS (\n  SELECT COALESCE(EXTRACT(EPOCH FROM (NOW() - MAX(sampled_at))), 9999)::double precision AS age_sec\n  FROM workload_health_samples\n)\nINSERT INTO watchdog_runs (\n  docker_proxy_ok, k8s_api_ok, alert_sink_ok, alert_sink_status_code,\n  collector_fresh_ok, collector_age_sec, pruned_rows, overall_status, details_json\n)\nSELECT\n  ${dockerProxyOk ? 'TRUE' : 'FALSE'},\n  ${k8sApiOk ? 'TRUE' : 'FALSE'},\n  ${alertSinkOk ? 'TRUE' : 'FALSE'},\n  ${alertSinkStatusCode},\n  (f.age_sec <= 180),\n  ROUND(f.age_sec::numeric, 2)::double precision,\n  (SELECT COUNT(*)::int FROM pruned),\n  CASE\n    WHEN '${overall}' = 'critical' THEN 'critical'\n    WHEN '${overall}' = 'degraded' OR f.age_sec > 180 THEN 'degraded'\n    ELSE 'ok'\n  END,\n  jsonb_build_object('retention_days', ${retentionDays}, 'alert_sink_status_code', ${alertSinkStatusCode})\nFROM freshness f\nRETURNING *;\n`;\n\nreturn [{\n  json: {\n    docker_proxy_ok: dockerProxyOk,\n    k8s_api_ok: k8sApiOk,\n    alert_sink_ok: alertSinkOk,\n    alert_sink_status_code: alertSinkStatusCode,\n    sql\n  }\n}];"
+      }
+    },
+    {
+      "id": "w3-pg",
+      "name": "Record Watchdog & Prune",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        680,
+        240
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "dkmon-pg-cred",
+          "name": "DKMon Postgres"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "w3-resp",
+      "name": "Respond Watchdog Status",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        940,
+        240
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Every 5 Min": {
+      "main": [
+        [
+          {
+            "node": "Check Proxy, K8s & Alert Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Watchdog Trigger": {
+      "main": [
+        [
+          {
+            "node": "Check Proxy, K8s & Alert Sink",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Proxy, K8s & Alert Sink": {
+      "main": [
+        [
+          {
+            "node": "Record Watchdog & Prune",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Watchdog & Prune": {
+      "main": [
+        [
+          {
+            "node": "Respond Watchdog Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

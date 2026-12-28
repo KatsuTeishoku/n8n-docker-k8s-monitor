@@ -1,0 +1,369 @@
+{
+  "id": "dkmon-wf-01",
+  "name": "01 - Docker & Kubernetes Status Monitor & Auto-Restart",
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "id": "w1-sched",
+      "name": "Schedule Every 1 Min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        80,
+        140
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "w1-hook",
+      "name": "Webhook Poll Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        80,
+        340
+      ],
+      "webhookId": "dkmon-poll",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "dkmon-poll",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "w1-init",
+      "name": "Init Poll Cycle",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        310,
+        240
+      ],
+      "parameters": {
+        "jsCode": "const now = Date.now();\nreturn [{ json: { poll_cycle_id: 'poll-' + now + '-' + Math.floor(Math.random()*1000), cycle_start_ms: now } }];"
+      }
+    },
+    {
+      "id": "w1-docker",
+      "name": "Poll Docker Socket Proxy",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        550,
+        120
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "GET",
+        "url": "={{ ($env.DOCKER_PROXY_URL || 'http://dkmon-docker-proxy:2375') + '/containers/json?all=1&filters=%7B%22label%22%3A%5B%22dkmon.managed%3Dtrue%22%5D%7D' }}",
+        "options": {
+          "timeout": 8000
+        }
+      }
+    },
+    {
+      "id": "w1-k8s",
+      "name": "Poll Kubernetes CoreV1 API",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        550,
+        360
+      ],
+      "onError": "continueRegularOutput",
+      "parameters": {
+        "method": "GET",
+        "url": "={{ ($env.K8S_API_URL || 'http://dkmon-control-ui:8103/k8s') + '/api/v1/namespaces/' + ($env.K8S_NAMESPACE || 'production') + '/pods' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "={{ 'Bearer ' + $env.K8S_BEARER_TOKEN }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 8000
+        }
+      }
+    },
+    {
+      "id": "w1-tag-d",
+      "name": "Tag Docker Snapshot",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        780,
+        120
+      ],
+      "parameters": {
+        "jsCode": "const init = $('Init Poll Cycle').first().json;\nconst elapsed = Math.max(0.1, Date.now() - init.cycle_start_ms);\nconst rows = $input.all().map(i => i.json).filter(x => x && !x.error && (x.Id || x.Names));\nreturn [{\n  json: {\n    _source: 'docker',\n    api_latency_ms: elapsed,\n    containers: rows,\n    poll_cycle_id: init.poll_cycle_id,\n    cycle_start_ms: init.cycle_start_ms\n  }\n}];"
+      }
+    },
+    {
+      "id": "w1-tag-k",
+      "name": "Tag K8s Snapshot",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        780,
+        360
+      ],
+      "parameters": {
+        "jsCode": "const init = $('Init Poll Cycle').first().json;\nconst elapsed = Math.max(0.1, Date.now() - init.cycle_start_ms);\nconst raw = $input.first()?.json || {};\nconst pods = Array.isArray(raw.items) ? raw.items : [];\nreturn [{\n  json: {\n    _source: 'kubernetes',\n    api_latency_ms: elapsed,\n    pods,\n    poll_cycle_id: init.poll_cycle_id,\n    cycle_start_ms: init.cycle_start_ms\n  }\n}];"
+      }
+    },
+    {
+      "id": "w1-merge",
+      "name": "Merge Fleet Snapshots",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        1000,
+        240
+      ],
+      "parameters": {
+        "mode": "append",
+        "numberInputs": 2
+      }
+    },
+    {
+      "id": "w1-norm",
+      "name": "Normalize & Build SQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1220,
+        240
+      ],
+      "parameters": {
+        "jsCode": "function esc(v) {\n  return String(v ?? '').replace(/'/g, \"''\");\n}\n\nconst inputs = $input.all().map(i => i.json);\nconst dockerSnap = inputs.find(x => x._source === 'docker') || { containers: [], api_latency_ms: 0 };\nconst k8sSnap = inputs.find(x => x._source === 'kubernetes') || { pods: [], api_latency_ms: 0 };\nconst init = $('Init Poll Cycle').first().json;\nconst pollCycleId = init.poll_cycle_id;\nconst cycleStartMs = init.cycle_start_ms;\n\nconst samples = [];\n\n// 1. Normalize Docker containers\nfor (const c of (dockerSnap.containers || [])) {\n  const rawName = Array.isArray(c.Names) && c.Names.length ? c.Names[0].replace(/^\\//, '') : (c.Id || 'unknown').slice(0, 12);\n  const rawState = String(c.State || 'unknown').toLowerCase();\n  const statusStr = String(c.Status || '');\n  let healthStatus = 'unknown';\n  if (/\\(healthy\\)/i.test(statusStr)) healthStatus = 'healthy';\n  else if (/\\(unhealthy\\)/i.test(statusStr)) healthStatus = 'unhealthy';\n  else if (/\\(health: starting\\)/i.test(statusStr)) healthStatus = 'starting';\n  else if (rawState === 'running') healthStatus = 'running';\n  else healthStatus = rawState;\n\n  let normalizedStatus = 'healthy';\n  let faultClass = 'none';\n  if (rawState !== 'running') {\n    normalizedStatus = 'crashed';\n    faultClass = 'docker_exited';\n  } else if (healthStatus === 'unhealthy') {\n    normalizedStatus = 'unhealthy';\n    faultClass = 'docker_unhealthy';\n  }\n\n  samples.push({\n    platform: 'docker',\n    workload_name: rawName,\n    workload_id: String(c.Id || rawName).slice(0, 24),\n    namespace: 'docker-local',\n    raw_state: rawState,\n    health_status: healthStatus,\n    normalized_status: normalizedStatus,\n    fault_class: faultClass,\n    restart_count: 0,\n    api_latency_ms: Number(dockerSnap.api_latency_ms || 0),\n    details: { image: c.Image || '', status_text: statusStr }\n  });\n}\n\n// 2. Normalize Kubernetes pods\nfor (const p of (k8sSnap.pods || [])) {\n  const name = p?.metadata?.name || 'unknown-pod';\n  const uid = p?.metadata?.uid || name;\n  const ns = p?.metadata?.namespace || 'production';\n  const phase = p?.status?.phase || 'Unknown';\n  const cs = (p?.status?.containerStatuses && p.status.containerStatuses[0]) || {};\n  const ready = Boolean(cs.ready);\n  const restartCount = Number(cs.restartCount || 0);\n  const waitingReason = cs?.state?.waiting?.reason || '';\n  const termReason = cs?.state?.terminated?.reason || cs?.lastState?.terminated?.reason || '';\n\n  let healthStatus = ready ? 'Ready' : (waitingReason || termReason || 'NotReady');\n  let normalizedStatus = 'healthy';\n  let faultClass = 'none';\n\n  if (waitingReason === 'CrashLoopBackOff') {\n    normalizedStatus = 'crashed';\n    faultClass = 'k8s_crashloop';\n  } else if (termReason === 'OOMKilled' || cs?.state?.terminated?.reason === 'OOMKilled') {\n    normalizedStatus = 'crashed';\n    faultClass = 'k8s_oomkilled';\n  } else if (waitingReason === 'ImagePullBackOff' || waitingReason === 'ErrImagePull') {\n    normalizedStatus = 'degraded';\n    faultClass = 'k8s_imagepull';\n  } else if (phase === 'Pending' || !ready) {\n    normalizedStatus = 'degraded';\n    faultClass = 'k8s_pending';\n  } else if (phase === 'Failed') {\n    normalizedStatus = 'crashed';\n    faultClass = 'k8s_crashloop';\n  }\n\n  samples.push({\n    platform: 'kubernetes',\n    workload_name: name,\n    workload_id: uid,\n    namespace: ns,\n    raw_state: phase,\n    health_status: healthStatus,\n    normalized_status: normalizedStatus,\n    fault_class: faultClass,\n    restart_count: restartCount,\n    api_latency_ms: Number(k8sSnap.api_latency_ms || 0),\n    details: { image: cs.image || '', waiting_reason: waitingReason, terminated_reason: termReason }\n  });\n}\n\nconst windowMins = Number($env.RESTART_WINDOW_MINUTES || 10);\nconst valuesSql = samples.map(s =>\n  \"('\" + esc(pollCycleId) + \"', '\" + esc(s.platform) + \"', '\" + esc(s.workload_name) + \"', '\" +\n  esc(s.workload_id) + \"', '\" + esc(s.namespace) + \"', '\" + esc(s.raw_state) + \"', '\" +\n  esc(s.health_status) + \"', '\" + esc(s.normalized_status) + \"', '\" + esc(s.fault_class) + \"', \" +\n  Number(s.restart_count) + \", \" + Number(s.api_latency_ms.toFixed(2)) + \", \" +\n  Number((Date.now() - cycleStartMs).toFixed(2)) + \", 0, '\" + esc(JSON.stringify(s.details)) + \"'::jsonb)\"\n).join(',\\n');\n\nconst insertSql = samples.length\n  ? \"INSERT INTO workload_health_samples (poll_cycle_id, platform, workload_name, workload_id, namespace, raw_state, health_status, normalized_status, fault_class, restart_count, api_latency_ms, e2e_latency_ms, pg_insert_ms, details_json) VALUES\\n\" + valuesSql + \";\"\n  : \"SELECT 1;\";\n\nconst fullSql = insertSql + `\nSELECT json_build_object(\n  'states', COALESCE((SELECT json_agg(ws) FROM workload_state ws), '[]'::json),\n  'window_counts', COALESCE((\n    SELECT json_object_agg(workload_name, cnt)\n    FROM (\n      SELECT workload_name, COUNT(*)::int AS cnt\n      FROM restart_audit_log\n      WHERE action = 'auto_restarted'\n        AND created_at >= NOW() - INTERVAL '${windowMins} minutes'\n      GROUP BY workload_name\n    ) t\n  ), '{}'::json)\n) AS state_bundle;\n`;\n\nreturn [{\n  json: {\n    poll_cycle_id: pollCycleId,\n    cycle_start_ms: cycleStartMs,\n    pg_start_ms: Date.now(),\n    docker_api_latency_ms: Number(dockerSnap.api_latency_ms || 0),\n    k8s_api_latency_ms: Number(k8sSnap.api_latency_ms || 0),\n    samples,\n    sql: fullSql\n  }\n}];"
+      }
+    },
+    {
+      "id": "w1-pg1",
+      "name": "Persist Samples & Read State",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1440,
+        240
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "dkmon-pg-cred",
+          "name": "DKMon Postgres"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "w1-cb",
+      "name": "Circuit-Breaker & Auto-Restart",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1670,
+        240
+      ],
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\n\nfunction esc(v) {\n  return String(v ?? '').replace(/'/g, \"''\");\n}\n\nconst norm = $('Normalize & Build SQL').first().json;\nconst pgInsertMs = Math.max(0.1, Date.now() - norm.pg_start_ms);\nconst bundleRow = $input.first()?.json || {};\nconst bundle = bundleRow.state_bundle || { states: [], window_counts: {} };\n\nconst stateByName = {};\nfor (const st of (bundle.states || [])) {\n  stateByName[st.workload_name] = st;\n}\nconst windowCounts = bundle.window_counts || {};\n\nconst maxRestarts = Number($env.MAX_AUTO_RESTARTS || 3);\nconst hmacSecret = $env.DKMON_HMAC_SECRET || '';\nconst dockerProxyUrl = $env.DOCKER_PROXY_URL || 'http://dkmon-docker-proxy:2375';\nconst k8sApiUrl = $env.K8S_API_URL || 'http://dkmon-control-ui:8103/k8s';\nconst k8sToken = $env.K8S_BEARER_TOKEN || '';\nconst alertSinkUrl = $env.ALERT_SINK_URL || 'http://dkmon-control-ui:8103';\n\nconst sqlStatements = [];\nsqlStatements.push(\n  \"UPDATE workload_health_samples SET pg_insert_ms = \" + Number(pgInsertMs.toFixed(2)) +\n  \" WHERE poll_cycle_id = '\" + esc(norm.poll_cycle_id) + \"';\"\n);\n\nconst actionsTaken = [];\nconst alertsSent = [];\n\nasync function sendSignedAlert(payload) {\n  const raw = JSON.stringify(payload);\n  const sig = 'sha256=' + crypto.createHmac('sha256', hmacSecret).update(raw).digest('hex');\n  try {\n    const res = await this.helpers.httpRequest({\n      method: 'POST',\n      url: alertSinkUrl + '/api/alerts',\n      headers: {\n        'Content-Type': 'application/json',\n        'X-DKMon-Signature': sig\n      },\n      body: raw,\n      returnFullResponse: false,\n      timeout: 5000\n    });\n    alertsSent.push({ workload: payload.workload_name, action: payload.action, severity: payload.severity, ok: true, res });\n  } catch (err) {\n    alertsSent.push({ workload: payload.workload_name, action: payload.action, severity: payload.severity, ok: false, error: String(err.message || err) });\n  }\n}\n\nfor (const s of (norm.samples || [])) {\n  const prev = stateByName[s.workload_name] || { status: 'healthy', quarantined: false, consecutive_failures: 0 };\n  const restartsInWindow = Number(windowCounts[s.workload_name] || 0);\n\n  if (s.normalized_status === 'healthy') {\n    const wasBad = prev.status !== 'healthy' && !prev.quarantined;\n    sqlStatements.push(\n      \"INSERT INTO workload_state (workload_name, platform, namespace, status, consecutive_failures, last_fault_class, last_seen_at) VALUES ('\" +\n      esc(s.workload_name) + \"', '\" + esc(s.platform) + \"', '\" + esc(s.namespace) + \"', 'healthy', 0, 'none', NOW()) \" +\n      \"ON CONFLICT (workload_name) DO UPDATE SET status = CASE WHEN workload_state.quarantined THEN 'quarantined' ELSE 'healthy' END, \" +\n      \"consecutive_failures = 0, last_fault_class = CASE WHEN workload_state.quarantined THEN workload_state.last_fault_class ELSE 'none' END, \" +\n      \"incident_acked = CASE WHEN workload_state.quarantined THEN workload_state.incident_acked ELSE FALSE END, last_seen_at = NOW();\"\n    );\n\n    if (wasBad) {\n      sqlStatements.push(\n        \"INSERT INTO restart_audit_log (platform, workload_name, workload_id, trigger_source, action, fault_class, restarts_in_window, max_restarts, success, recovery_ms, detail) VALUES ('\" +\n        esc(s.platform) + \"', '\" + esc(s.workload_name) + \"', '\" + esc(s.workload_id) + \"', 'system', 'recovered', 'none', \" +\n        restartsInWindow + \", \" + maxRestarts + \", TRUE, 0, 'Workload returned to healthy state');\"\n      );\n      await sendSignedAlert.call(this, {\n        platform: s.platform,\n        workload_name: s.workload_name,\n        severity: 'info',\n        action: 'recovered',\n        fault_class: 'none',\n        message: 'Workload ' + s.workload_name + ' (' + s.platform + ') recovered and is healthy.',\n        poll_cycle_id: norm.poll_cycle_id\n      });\n      actionsTaken.push({ workload: s.workload_name, platform: s.platform, action: 'recovered', fault_class: 'none' });\n    }\n    continue;\n  }\n\n  // Workload is degraded / crashed / unhealthy\n  const nextConsec = Number(prev.consecutive_failures || 0) + 1;\n\n  if (prev.quarantined || restartsInWindow >= maxRestarts) {\n    const newlyTripped = !prev.quarantined;\n    sqlStatements.push(\n      \"INSERT INTO workload_state (workload_name, platform, namespace, status, consecutive_failures, quarantined, quarantined_at, last_fault_class, last_alert_at, last_seen_at) VALUES ('\" +\n      esc(s.workload_name) + \"', '\" + esc(s.platform) + \"', '\" + esc(s.namespace) + \"', 'quarantined', \" + nextConsec +\n      \", TRUE, NOW(), '\" + esc(s.fault_class) + \"', NOW(), NOW()) \" +\n      \"ON CONFLICT (workload_name) DO UPDATE SET status = 'quarantined', consecutive_failures = \" + nextConsec +\n      \", quarantined = TRUE, quarantined_at = COALESCE(workload_state.quarantined_at, NOW()), last_fault_class = '\" + esc(s.fault_class) +\n      \"', last_seen_at = NOW();\"\n    );\n\n    if (newlyTripped) {\n      sqlStatements.push(\n        \"INSERT INTO restart_audit_log (platform, workload_name, workload_id, trigger_source, action, fault_class, restarts_in_window, max_restarts, success, recovery_ms, detail) VALUES ('\" +\n        esc(s.platform) + \"', '\" + esc(s.workload_name) + \"', '\" + esc(s.workload_id) + \"', 'auto', 'circuit_breaker_tripped', '\" +\n        esc(s.fault_class) + \"', \" + restartsInWindow + \", \" + maxRestarts + \", TRUE, 0, 'Circuit breaker tripped; auto-restart halted to prevent restart storm');\"\n      );\n      await sendSignedAlert.call(this, {\n        platform: s.platform,\n        workload_name: s.workload_name,\n        severity: 'critical',\n        action: 'circuit_breaker_tripped',\n        fault_class: s.fault_class,\n        restarts_in_window: restartsInWindow,\n        max_restarts: maxRestarts,\n        message: 'CRITICAL: Circuit breaker tripped for ' + s.workload_name + ' (' + restartsInWindow + '/' + maxRestarts + ' restarts). Workload quarantined.',\n        poll_cycle_id: norm.poll_cycle_id\n      });\n    }\n    actionsTaken.push({ workload: s.workload_name, platform: s.platform, action: 'circuit_breaker_tripped', skipped_restart: true, restarts_in_window: restartsInWindow, fault_class: s.fault_class });\n    continue;\n  }\n\n  // Execute real auto-restart!\n  const t0 = Date.now();\n  let restartOk = false;\n  let restartDetail = '';\n  try {\n    if (s.platform === 'docker') {\n      await this.helpers.httpRequest({\n        method: 'POST',\n        url: dockerProxyUrl + '/containers/' + encodeURIComponent(s.workload_id) + '/restart?t=2',\n        timeout: 10000\n      });\n      restartOk = true;\n      restartDetail = 'Docker container restarted via least-privilege Docker Socket Proxy';\n    } else {\n      await this.helpers.httpRequest({\n        method: 'DELETE',\n        url: k8sApiUrl + '/api/v1/namespaces/' + encodeURIComponent(s.namespace) + '/pods/' + encodeURIComponent(s.workload_name),\n        headers: { Authorization: 'Bearer ' + k8sToken },\n        timeout: 10000\n      });\n      restartOk = true;\n      restartDetail = 'Kubernetes pod deleted for controller recreation via CoreV1 API';\n    }\n  } catch (err) {\n    restartOk = false;\n    restartDetail = 'Restart error: ' + String(err.message || err);\n  }\n  const recoveryMs = Math.max(0.1, Date.now() - t0);\n  const newWindowCount = restartsInWindow + (restartOk ? 1 : 0);\n\n  sqlStatements.push(\n    \"INSERT INTO workload_state (workload_name, platform, namespace, status, consecutive_failures, quarantined, last_fault_class, last_alert_at, last_restart_at, last_seen_at) VALUES ('\" +\n    esc(s.workload_name) + \"', '\" + esc(s.platform) + \"', '\" + esc(s.namespace) + \"', '\" + esc(s.normalized_status) + \"', \" + nextConsec +\n    \", FALSE, '\" + esc(s.fault_class) + \"', NOW(), NOW(), NOW()) \" +\n    \"ON CONFLICT (workload_name) DO UPDATE SET status = '\" + esc(s.normalized_status) + \"', consecutive_failures = \" + nextConsec +\n    \", last_fault_class = '\" + esc(s.fault_class) + \"', last_alert_at = NOW(), last_restart_at = NOW(), last_seen_at = NOW();\"\n  );\n  sqlStatements.push(\n    \"INSERT INTO restart_audit_log (platform, workload_name, workload_id, trigger_source, action, fault_class, restarts_in_window, max_restarts, success, recovery_ms, detail) VALUES ('\" +\n    esc(s.platform) + \"', '\" + esc(s.workload_name) + \"', '\" + esc(s.workload_id) + \"', 'auto', 'auto_restarted', '\" +\n    esc(s.fault_class) + \"', \" + newWindowCount + \", \" + maxRestarts + \", \" + (restartOk ? 'TRUE' : 'FALSE') + \", \" +\n    Number(recoveryMs.toFixed(2)) + \", '\" + esc(restartDetail) + \"');\"\n  );\n\n  await sendSignedAlert.call(this, {\n    platform: s.platform,\n    workload_name: s.workload_name,\n    severity: s.normalized_status === 'crashed' ? 'critical' : 'warning',\n    action: 'auto_restarted',\n    fault_class: s.fault_class,\n    restarts_in_window: newWindowCount,\n    max_restarts: maxRestarts,\n    recovery_ms: Number(recoveryMs.toFixed(2)),\n    message: 'Auto-restarted ' + s.workload_name + ' (' + s.platform + ') after ' + s.fault_class + ' (' + newWindowCount + '/' + maxRestarts + ' in window).',\n    poll_cycle_id: norm.poll_cycle_id\n  });\n\n  actionsTaken.push({\n    workload: s.workload_name,\n    platform: s.platform,\n    action: 'auto_restarted',\n    fault_class: s.fault_class,\n    restarts_in_window: newWindowCount,\n    recovery_ms: Number(recoveryMs.toFixed(2)),\n    ok: restartOk\n  });\n}\n\nconst e2eMs = Math.max(0.1, Date.now() - norm.cycle_start_ms);\nsqlStatements.push(\n  \"UPDATE workload_health_samples SET e2e_latency_ms = \" + Number(e2eMs.toFixed(2)) +\n  \" WHERE poll_cycle_id = '\" + esc(norm.poll_cycle_id) + \"';\"\n);\n\nreturn [{\n  json: {\n    ok: true,\n    poll_cycle_id: norm.poll_cycle_id,\n    workloads_polled: norm.samples.length,\n    docker_api_latency_ms: norm.docker_api_latency_ms,\n    k8s_api_latency_ms: norm.k8s_api_latency_ms,\n    pg_insert_ms: Number(pgInsertMs.toFixed(2)),\n    e2e_latency_ms: Number(e2eMs.toFixed(2)),\n    samples: norm.samples,\n    actions_taken: actionsTaken,\n    alerts_sent: alertsSent,\n    sql: sqlStatements.join('\\n')\n  }\n}];"
+      }
+    },
+    {
+      "id": "w1-pg2",
+      "name": "Update State & Audit Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1900,
+        240
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "dkmon-pg-cred",
+          "name": "DKMon Postgres"
+        }
+      },
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{ $json.sql }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "w1-resp",
+      "name": "Respond Poll Summary",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        2120,
+        240
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ (() => { const d = $('Circuit-Breaker & Auto-Restart').first().json; return { ok: d.ok, poll_cycle_id: d.poll_cycle_id, workloads_polled: d.workloads_polled, docker_api_latency_ms: d.docker_api_latency_ms, k8s_api_latency_ms: d.k8s_api_latency_ms, pg_insert_ms: d.pg_insert_ms, e2e_latency_ms: d.e2e_latency_ms, actions_taken: d.actions_taken, alerts_sent: d.alerts_sent, samples: d.samples }; })() }}",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule Every 1 Min": {
+      "main": [
+        [
+          {
+            "node": "Init Poll Cycle",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Poll Trigger": {
+      "main": [
+        [
+          {
+            "node": "Init Poll Cycle",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Init Poll Cycle": {
+      "main": [
+        [
+          {
+            "node": "Poll Docker Socket Proxy",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Poll Kubernetes CoreV1 API",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Poll Docker Socket Proxy": {
+      "main": [
+        [
+          {
+            "node": "Tag Docker Snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Poll Kubernetes CoreV1 API": {
+      "main": [
+        [
+          {
+            "node": "Tag K8s Snapshot",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tag Docker Snapshot": {
+      "main": [
+        [
+          {
+            "node": "Merge Fleet Snapshots",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tag K8s Snapshot": {
+      "main": [
+        [
+          {
+            "node": "Merge Fleet Snapshots",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge Fleet Snapshots": {
+      "main": [
+        [
+          {
+            "node": "Normalize & Build SQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize & Build SQL": {
+      "main": [
+        [
+          {
+            "node": "Persist Samples & Read State",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Persist Samples & Read State": {
+      "main": [
+        [
+          {
+            "node": "Circuit-Breaker & Auto-Restart",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Circuit-Breaker & Auto-Restart": {
+      "main": [
+        [
+          {
+            "node": "Update State & Audit Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update State & Audit Log": {
+      "main": [
+        [
+          {
+            "node": "Respond Poll Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
