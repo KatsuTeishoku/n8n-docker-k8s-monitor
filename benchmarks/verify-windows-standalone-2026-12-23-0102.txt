@@ -1,0 +1,20 @@
+[verify] Running Project 13 end-to-end verification...
+  [PASS] Container dkmon-postgres is running
+  [PASS] Container dkmon-docker-proxy is running
+  [PASS] Container dkmon-control-ui is running
+  [PASS] Container dkmon-grafana is running
+  [PASS] Container dkmon-n8n is running
+  [PASS] Target container dkmon-web-01 is running
+  [PASS] Target container dkmon-worker-02 is running
+  [PASS] Target container dkmon-cache-03 is running
+  [PASS] All host ports bound strictly to 127.0.0.1
+  [PASS] Control UI /health returns HTTP 200
+  [PASS] Grafana /api/health returns HTTP 200
+  [PASS] n8n /healthz returns HTTP 200
+  [PASS] Docker Socket Proxy /_ping OK & /images/json blocked (403)
+  [PASS] K8s CoreV1 API Bearer auth enforced (401 unauth, 200 valid)
+  [PASS] HMAC Alert Sink rejects invalid signature with HTTP 401
+  [PASS] Workflow 01 poll returns 6 workloads (3 Docker + 3 K8s)
+  [PASS] Workflow 02 rejects bad token (401) & accepts valid ack (200)
+  [PASS] Workflow 03 watchdog returns overall_status=ok
+[verify] Result: 18 passed, 0 failed (total 18)
