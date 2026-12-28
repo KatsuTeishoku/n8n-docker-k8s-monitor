@@ -1,0 +1,240 @@
+name: n8n-docker-k8s-monitor
+
+networks:
+  dkmon_net:
+    name: dkmon_net
+    driver: bridge
+
+volumes:
+  dkmon_pg_data:
+  dkmon_grafana_data:
+  dkmon_n8n_data:
+
+services:
+  dkmon-postgres:
+    image: postgres:16-alpine
+    container_name: dkmon-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-dkmon}
+      POSTGRES_USER: ${POSTGRES_USER:-dkmon_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      TZ: ${TZ:-Asia/Manila}
+    volumes:
+      - dkmon_pg_data:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    networks:
+      - dkmon_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-dkmon_admin} -d ${POSTGRES_DB:-dkmon}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  # Least-privilege Docker Socket Proxy: internal dkmon_net ONLY (never host-exposed).
+  # Only CONTAINERS=1 and POST=1 (for scoped /containers/{id}/restart) are enabled.
+  # EXEC, IMAGES, VOLUMES, NETWORKS, BUILD, SYSTEM, SWARM, SECRETS are explicitly disabled (0).
+  dkmon-docker-proxy:
+    image: tecnativa/docker-socket-proxy:0.3.0
+    container_name: dkmon-docker-proxy
+    restart: unless-stopped
+    environment:
+      CONTAINERS: "1"
+      POST: "1"
+      ALLOW_RESTARTS: "1"
+      ALLOW_START: "0"
+      ALLOW_STOP: "0"
+      EXEC: "0"
+      IMAGES: "0"
+      VOLUMES: "0"
+      NETWORKS: "0"
+      BUILD: "0"
+      SYSTEM: "0"
+      SWARM: "0"
+      SECRETS: "0"
+      CONFIGS: "0"
+      SERVICES: "0"
+      TASKS: "0"
+      NODES: "0"
+      PLUGINS: "0"
+      AUTH: "0"
+      COMMIT: "0"
+      DISTRIBUTION: "0"
+      INFO: "0"
+      PING: "1"
+      VERSION: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - dkmon_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2375/_ping | grep -qx OK"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # 3 Real Monitored Docker Target Containers (restart: "no" so n8n owns auto-restart!)
+  dkmon-web-01:
+    build:
+      context: ./target-app
+    image: dkmon-target:1.0.0
+    container_name: dkmon-web-01
+    hostname: dkmon-web-01
+    restart: "no"
+    labels:
+      dkmon.managed: "true"
+      dkmon.role: "web"
+    environment:
+      WORKLOAD_NAME: dkmon-web-01
+      WORKLOAD_ROLE: web-frontend
+      TZ: ${TZ:-Asia/Manila}
+    networks:
+      - dkmon_net
+
+  dkmon-worker-02:
+    build:
+      context: ./target-app
+    image: dkmon-target:1.0.0
+    container_name: dkmon-worker-02
+    hostname: dkmon-worker-02
+    restart: "no"
+    labels:
+      dkmon.managed: "true"
+      dkmon.role: "worker"
+    environment:
+      WORKLOAD_NAME: dkmon-worker-02
+      WORKLOAD_ROLE: queue-worker
+      TZ: ${TZ:-Asia/Manila}
+    networks:
+      - dkmon_net
+
+  dkmon-cache-03:
+    build:
+      context: ./target-app
+    image: dkmon-target:1.0.0
+    container_name: dkmon-cache-03
+    hostname: dkmon-cache-03
+    restart: "no"
+    labels:
+      dkmon.managed: "true"
+      dkmon.role: "cache"
+    environment:
+      WORKLOAD_NAME: dkmon-cache-03
+      WORKLOAD_ROLE: session-cache
+      TZ: ${TZ:-Asia/Manila}
+    networks:
+      - dkmon_net
+
+  # FastAPI Control UI + HMAC-SHA256 Alert Sink + Kubernetes CoreV1 API Simulator
+  dkmon-control-ui:
+    build:
+      context: ./control-ui
+    image: dkmon-control-ui:1.0.0
+    container_name: dkmon-control-ui
+    restart: unless-stopped
+    depends_on:
+      dkmon-postgres:
+        condition: service_healthy
+      dkmon-docker-proxy:
+        condition: service_healthy
+    environment:
+      POSTGRES_HOST: dkmon-postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-dkmon}
+      POSTGRES_USER: ${POSTGRES_USER:-dkmon_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      DKMON_HMAC_SECRET: ${DKMON_HMAC_SECRET:?DKMON_HMAC_SECRET is required}
+      DKMON_API_TOKEN: ${DKMON_API_TOKEN:?DKMON_API_TOKEN is required}
+      K8S_BEARER_TOKEN: ${K8S_BEARER_TOKEN:?K8S_BEARER_TOKEN is required}
+      K8S_NAMESPACE: ${K8S_NAMESPACE:-production}
+      DOCKER_PROXY_URL: http://dkmon-docker-proxy:2375
+      N8N_INTERNAL_WEBHOOK_BASE: http://dkmon-n8n:5678
+      TZ: ${TZ:-Asia/Manila}
+    ports:
+      - "127.0.0.1:${CONTROL_UI_HOST_PORT:-8103}:8103"
+    networks:
+      - dkmon_net
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8103/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  dkmon-grafana:
+    image: grafana/grafana-oss:13.0.2
+    container_name: dkmon-grafana
+    restart: unless-stopped
+    depends_on:
+      dkmon-postgres:
+        condition: service_healthy
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?GRAFANA_ADMIN_PASSWORD is required}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_SERVER_HTTP_PORT: 3000
+      POSTGRES_DB: ${POSTGRES_DB:-dkmon}
+      POSTGRES_USER: ${POSTGRES_USER:-dkmon_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      TZ: ${TZ:-Asia/Manila}
+    ports:
+      - "127.0.0.1:${GRAFANA_HOST_PORT:-3005}:3000"
+    volumes:
+      - dkmon_grafana_data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+    networks:
+      - dkmon_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  dkmon-n8n:
+    image: n8nio/n8n:latest
+    container_name: dkmon-n8n
+    profiles: ["standalone"]
+    restart: unless-stopped
+    depends_on:
+      dkmon-postgres:
+        condition: service_healthy
+      dkmon-docker-proxy:
+        condition: service_healthy
+      dkmon-control-ui:
+        condition: service_healthy
+    environment:
+      N8N_HOST: 127.0.0.1
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      WEBHOOK_URL: http://127.0.0.1:${N8N_HOST_PORT:-5683}/
+      N8N_SECURE_COOKIE: "false"
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:?N8N_ENCRYPTION_KEY is required}
+      GENERIC_TIMEZONE: ${TZ:-Asia/Manila}
+      TZ: ${TZ:-Asia/Manila}
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_PERSONALIZATION_ENABLED: "false"
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      NODE_FUNCTION_ALLOW_BUILTIN: "crypto"
+      DKMON_HMAC_SECRET: ${DKMON_HMAC_SECRET:?DKMON_HMAC_SECRET is required}
+      DKMON_API_TOKEN: ${DKMON_API_TOKEN:?DKMON_API_TOKEN is required}
+      K8S_API_URL: ${K8S_API_URL:-http://dkmon-control-ui:8103/k8s}
+      K8S_NAMESPACE: ${K8S_NAMESPACE:-production}
+      K8S_BEARER_TOKEN: ${K8S_BEARER_TOKEN:?K8S_BEARER_TOKEN is required}
+      DOCKER_PROXY_URL: http://dkmon-docker-proxy:2375
+      ALERT_SINK_URL: http://dkmon-control-ui:8103
+      MAX_AUTO_RESTARTS: ${MAX_AUTO_RESTARTS:-3}
+      RESTART_WINDOW_MINUTES: ${RESTART_WINDOW_MINUTES:-10}
+      SAMPLE_RETENTION_DAYS: ${SAMPLE_RETENTION_DAYS:-30}
+    ports:
+      - "127.0.0.1:${N8N_HOST_PORT:-5683}:5678"
+    volumes:
+      - dkmon_n8n_data:/home/node/.n8n
+      - ./workflows:/workflows:ro
+    networks:
+      - dkmon_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5678/healthz >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
