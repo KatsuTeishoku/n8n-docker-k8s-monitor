@@ -1,0 +1,343 @@
+{
+  "uid": "dkmon-status-overview",
+  "title": "DKMon — Docker & Kubernetes Status Monitor",
+  "tags": [
+    "dkmon",
+    "docker",
+    "kubernetes",
+    "n8n"
+  ],
+  "timezone": "Asia/Manila",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Monitored Workloads",
+      "datasource": {
+        "type": "postgres",
+        "uid": "dkmon-postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "dkmon-postgres"
+          },
+          "rawSql": "SELECT COUNT(*)::int AS value FROM workload_state;",
+          "format": "table",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Healthy Workloads",
+      "datasource": {
+        "type": "postgres",
+        "uid": "dkmon-postgres"
+      },
+      "gridPos": {
+        "x": 4,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "dkmon-postgres"
+          },
+          "rawSql": "SELECT COUNT(*)::int AS value FROM workload_state WHERE status = 'healthy' AND quarantined = FALSE;",
+          "format": "table",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Quarantined (CB Tripped)",
+      "datasource": {
+        "type": "postgres",
+        "uid": "dkmon-postgres"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "dkmon-postgres"
+          },
+          "rawSql": "SELECT COUNT(*)::int AS value FROM workload_state WHERE quarantined = TRUE;",
+          "format": "table",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Auto-Restarts Executed",
+      "datasource": {
+        "type": "postgres",
+        "uid": "dkmon-postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "dkmon-postgres"
+          },
+          "rawSql": "SELECT COUNT(*)::int AS value FROM restart_audit_log WHERE action = 'auto_restarted';",
+          "format": "table",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "HMAC Alerts Verified",
+      "datasource": {
+        "type": "postgres",
+        "uid": "dkmon-postgres"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "dkmon-postgres"
+          },
+          "rawSql": "SELECT COUNT(*)::int AS value FROM alert_events WHERE hmac_verified = TRUE;",
+          "format": "table",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Total Health Samples",
+      "datasource": {
+        "type": "postgres",
+        "uid": "dkmon-postgres"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 0,
+        "w": 4,
+        "h": 4
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "dkmon-postgres"
+          },
+          "rawSql": "SELECT COUNT(*)::int AS value FROM workload_health_samples;",
+          "format": "table",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ],
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "API & E2E Poll Latency (ms)",
+      "datasource": {
+        "type": "postgres",
+        "uid": "dkmon-postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "dkmon-postgres"
+          },
+          "rawSql": "SELECT sampled_at AS time, platform AS metric, AVG(api_latency_ms) AS value FROM workload_health_samples WHERE $__timeFilter(sampled_at) GROUP BY 1, 2 ORDER BY 1;",
+          "format": "time_series",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "Current Fleet Status (Docker + Kubernetes)",
+      "datasource": {
+        "type": "postgres",
+        "uid": "dkmon-postgres"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "dkmon-postgres"
+          },
+          "rawSql": "SELECT workload_name AS \"Workload\", platform AS \"Platform\", status AS \"Status\", quarantined AS \"Quarantined\", last_fault_class AS \"Last Fault\", consecutive_failures AS \"Failures\", last_seen_at AS \"Last Seen\" FROM workload_state ORDER BY platform, workload_name;",
+          "format": "table",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Recent Auto-Restart & Circuit-Breaker Audit Log",
+      "datasource": {
+        "type": "postgres",
+        "uid": "dkmon-postgres"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 14,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "dkmon-postgres"
+          },
+          "rawSql": "SELECT created_at AS \"Time\", platform AS \"Platform\", workload_name AS \"Workload\", action AS \"Action\", fault_class AS \"Fault\", restarts_in_window AS \"Win\", recovery_ms AS \"Recovery (ms)\", success AS \"OK\" FROM restart_audit_log ORDER BY created_at DESC LIMIT 20;",
+          "format": "table",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "table",
+      "title": "Watchdog Dependency Checks",
+      "datasource": {
+        "type": "postgres",
+        "uid": "dkmon-postgres"
+      },
+      "gridPos": {
+        "x": 14,
+        "y": 12,
+        "w": 10,
+        "h": 8
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "postgres",
+            "uid": "dkmon-postgres"
+          },
+          "rawSql": "SELECT checked_at AS \"Time\", overall_status AS \"Status\", docker_proxy_ok AS \"Docker Proxy\", k8s_api_ok AS \"K8s API\", alert_sink_ok AS \"Sink\", alert_sink_status_code AS \"HTTP\", collector_age_sec AS \"Age (s)\" FROM watchdog_runs ORDER BY checked_at DESC LIMIT 15;",
+          "format": "table",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ]
+    }
+  ]
+}
