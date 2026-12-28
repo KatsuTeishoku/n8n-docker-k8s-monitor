@@ -1,0 +1,15 @@
+dkmon-n8n|546.5MiB / 15.63GiB|0.40%
+dkmon-control-ui|42.09MiB / 15.63GiB|0.15%
+dkmon-grafana|149.5MiB / 15.63GiB|0.77%
+dkmon-web-01|13.8MiB / 15.63GiB|0.01%
+dkmon-postgres|38.71MiB / 15.63GiB|0.00%
+dkmon-cache-03|9.555MiB / 15.63GiB|0.01%
+dkmon-docker-proxy|4.004MiB / 15.63GiB|0.02%
+dkmon-worker-02|9.762MiB / 15.63GiB|0.01%
+pr-review-grafana|132.4MiB / 384MiB|1.01%
+pr-review-postgres|33.04MiB / 512MiB|0.00%
+pr-review-mock-hub|21.73MiB / 128MiB|0.01%
+n8n-caddy|12.89MiB / 15.63GiB|0.00%
+n8n-backup|472KiB / 15.63GiB|0.00%
+n8n|419.5MiB / 15.63GiB|1.04%
+n8n-postgres|60.34MiB / 15.63GiB|0.01%

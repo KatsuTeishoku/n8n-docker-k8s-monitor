@@ -1,0 +1,47 @@
+{
+  "passed": 8,
+  "total": 8,
+  "all_passed": true,
+  "checks": [
+    {
+      "check": "Loopback-only host port bindings (127.0.0.1)",
+      "detail": "0 wildcard 0.0.0.0 bindings",
+      "passed": true
+    },
+    {
+      "check": "Postgres internal dkmon_net only (no host port)",
+      "detail": "5432/tcp",
+      "passed": true
+    },
+    {
+      "check": "Docker Socket Proxy internal dkmon_net only",
+      "detail": "2375/tcp",
+      "passed": true
+    },
+    {
+      "check": "Docker Socket Proxy disables EXEC/IMAGES/VOLUMES/SYSTEM/SECRETS",
+      "detail": "All 8 dangerous APIs set to 0",
+      "passed": true
+    },
+    {
+      "check": ".env gitignored and chmod 600",
+      "detail": "gitignore=True, mode=0o600",
+      "passed": true
+    },
+    {
+      "check": "Grafana anonymous access & signup disabled",
+      "detail": "ANONYMOUS=false, SIGN_UP=false",
+      "passed": true
+    },
+    {
+      "check": "Live auth & proxy 401/403 gates verified",
+      "detail": "all_passed=True",
+      "passed": true
+    },
+    {
+      "check": "Circuit-breaker quarantine prevents restart storms",
+      "detail": "passed=True",
+      "passed": true
+    }
+  ]
+}

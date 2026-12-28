@@ -1,0 +1,216 @@
+{
+  "project": "n8n Docker & Kubernetes Status Monitor",
+  "version": "1.0.0",
+  "timestamp_utc": "2026-12-21T05:47:22Z",
+  "poll_benchmark": {
+    "cycles": 45,
+    "workloads_per_cycle": 6,
+    "expected_probes": 270,
+    "captured_probes": 270,
+    "capture_rate_pct": 100.0,
+    "total_duration_sec": 2.716,
+    "throughput_probes_per_sec": 99.41,
+    "docker_api_p50_ms": 10.0,
+    "docker_api_p95_ms": 14.0,
+    "k8s_api_p50_ms": 19.0,
+    "k8s_api_p95_ms": 23.0,
+    "pg_insert_p50_ms": 7.0,
+    "pg_insert_p95_ms": 10.0,
+    "e2e_cycle_p50_ms": 33.0,
+    "e2e_cycle_p95_ms": 40.0,
+    "webhook_wall_p50_ms": 58.77,
+    "webhook_wall_p95_ms": 68.51
+  },
+  "docker_crash_recovery": {
+    "container": "dkmon-worker-02",
+    "state_after_crash": "exited",
+    "detected_fault_class": "docker_exited",
+    "action_taken": "auto_restarted",
+    "restart_api_ms": 219,
+    "full_healthy_recovery_ms": 5557.6,
+    "post_state": "running",
+    "post_health": "healthy",
+    "hmac_alert_ok": true,
+    "recovery_alert_sent": true,
+    "passed": true
+  },
+  "fault_detection_matrix": {
+    "total_classes": 6,
+    "matched": 6,
+    "accuracy_pct": 100.0,
+    "precision_pct": 100.0,
+    "recall_pct": 100.0,
+    "scenarios": [
+      {
+        "platform": "docker",
+        "workload": "dkmon-worker-02",
+        "injected": "exit_1_crash",
+        "expected_class": "docker_exited",
+        "observed_class": "docker_exited",
+        "auto_restarted": true,
+        "matched": true
+      },
+      {
+        "platform": "docker",
+        "workload": "dkmon-cache-03",
+        "injected": "healthcheck_503",
+        "expected_class": "docker_unhealthy",
+        "observed_class": "docker_unhealthy",
+        "auto_restarted": true,
+        "matched": true
+      },
+      {
+        "platform": "kubernetes",
+        "workload": "k8s-checkout-api",
+        "injected": "CrashLoopBackOff",
+        "expected_class": "k8s_crashloop",
+        "observed_class": "k8s_crashloop",
+        "auto_restarted": true,
+        "matched": true
+      },
+      {
+        "platform": "kubernetes",
+        "workload": "k8s-payments-worker",
+        "injected": "OOMKilled",
+        "expected_class": "k8s_oomkilled",
+        "observed_class": "k8s_oomkilled",
+        "auto_restarted": true,
+        "matched": true
+      },
+      {
+        "platform": "kubernetes",
+        "workload": "k8s-search-indexer",
+        "injected": "ImagePullBackOff",
+        "expected_class": "k8s_imagepull",
+        "observed_class": "k8s_imagepull",
+        "auto_restarted": true,
+        "matched": true
+      },
+      {
+        "platform": "kubernetes",
+        "workload": "k8s-search-indexer",
+        "injected": "Pending",
+        "expected_class": "k8s_pending",
+        "observed_class": "k8s_pending",
+        "auto_restarted": true,
+        "matched": true
+      }
+    ]
+  },
+  "circuit_breaker": {
+    "workload": "k8s-checkout-api",
+    "max_auto_restarts": 3,
+    "observed_restarts_in_window": 3,
+    "extra_restarts_after_threshold": 0,
+    "quarantined_when_tripped": true,
+    "critical_hmac_alert_logged": true,
+    "unquarantine_wf02_ok": true,
+    "trace": [
+      {
+        "cycle": 1,
+        "action": "auto_restarted",
+        "restarts_in_window": 2,
+        "skipped_restart": false
+      },
+      {
+        "cycle": 2,
+        "action": "auto_restarted",
+        "restarts_in_window": 3,
+        "skipped_restart": false
+      },
+      {
+        "cycle": 3,
+        "action": "circuit_breaker_tripped",
+        "restarts_in_window": 3,
+        "skipped_restart": true
+      },
+      {
+        "cycle": 4,
+        "action": "circuit_breaker_tripped",
+        "restarts_in_window": 3,
+        "skipped_restart": true
+      },
+      {
+        "cycle": 5,
+        "action": "circuit_breaker_tripped",
+        "restarts_in_window": 3,
+        "skipped_restart": true
+      }
+    ],
+    "passed": true
+  },
+  "security_tests": {
+    "wf02_invalid_token_http": 401,
+    "alert_sink_invalid_hmac_http": 401,
+    "k8s_invalid_bearer_http": 401,
+    "docker_proxy_images_http": 403,
+    "docker_proxy_exec_http": 403,
+    "docker_proxy_volumes_http": 403,
+    "docker_proxy_info_http": 403,
+    "all_passed": true
+  },
+  "watchdog_outage_recovery": {
+    "outage_detected_status": "degraded",
+    "outage_sink_http": 503,
+    "outage_detect_ms": 38.03,
+    "recovery_status": "ok",
+    "recovery_sink_http": 200,
+    "recovery_detect_ms": 27.42,
+    "passed": true
+  },
+  "resources": {
+    "container_count": 8,
+    "total_ram_mib": 813.91,
+    "monthly_cost_php": 0,
+    "containers": [
+      {
+        "container": "dkmon-cache-03",
+        "mem_usage": "9.555MiB / 15.63GiB",
+        "mem_mib": 9.55,
+        "cpu_pct": "0.01%"
+      },
+      {
+        "container": "dkmon-control-ui",
+        "mem_usage": "42.09MiB / 15.63GiB",
+        "mem_mib": 42.09,
+        "cpu_pct": "0.15%"
+      },
+      {
+        "container": "dkmon-docker-proxy",
+        "mem_usage": "4.004MiB / 15.63GiB",
+        "mem_mib": 4.0,
+        "cpu_pct": "0.02%"
+      },
+      {
+        "container": "dkmon-grafana",
+        "mem_usage": "149.5MiB / 15.63GiB",
+        "mem_mib": 149.5,
+        "cpu_pct": "0.77%"
+      },
+      {
+        "container": "dkmon-n8n",
+        "mem_usage": "546.5MiB / 15.63GiB",
+        "mem_mib": 546.5,
+        "cpu_pct": "0.40%"
+      },
+      {
+        "container": "dkmon-postgres",
+        "mem_usage": "38.71MiB / 15.63GiB",
+        "mem_mib": 38.71,
+        "cpu_pct": "0.00%"
+      },
+      {
+        "container": "dkmon-web-01",
+        "mem_usage": "13.8MiB / 15.63GiB",
+        "mem_mib": 13.8,
+        "cpu_pct": "0.01%"
+      },
+      {
+        "container": "dkmon-worker-02",
+        "mem_usage": "9.762MiB / 15.63GiB",
+        "mem_mib": 9.76,
+        "cpu_pct": "0.01%"
+      }
+    ]
+  }
+}
